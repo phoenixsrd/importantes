@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+cookies.txt
+*cookies*.txt
+__pycache__/
+.venv/
+venv/
+*.log
+*.bak_*
+dedup_report_*.json
+.musicscanner_cache.json
+playlist_links_*.txt
+playlist_*.m3u8
+musicscanner_*.json
+relatorio_*.html
+nao_encontradas_*.txt

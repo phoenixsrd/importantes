@@ -1,0 +1,9 @@
+# Dependências com teto de versão (Dependabot propõe atualizações).
+# musicscanner.py (obrigatórias para ele):
+ytmusicapi>=1.0,<2.0
+tinytag>=1.10,<3.0
+tqdm>=4.66,<5.0
+colorama>=0.4.6,<0.5
+# dedup.py (opcionais):
+send2trash>=1.8,<2.0
+# xxhash>=3.4,<4.0  # opcional, só para --algorithm xxh64

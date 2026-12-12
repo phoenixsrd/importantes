@@ -13,7 +13,7 @@ Deduplicador com quatro modos:
 - `csv`: deduplica registros por todas as colunas ou por colunas escolhidas, mantendo a primeira ou a última ocorrência.
 - `json`: remove itens repetidos de uma lista JSON, por conteúdo ou por uma chave como `id`.
 
-O modo `files` usa `ThreadPoolExecutor`, filtros de tamanho (`--min-size`, `--max-size`) e padrões `--exclude`. O algoritmo de hash é `sha256` por padrão (`sha1` e `md5` via `--algorithm`); se o `xxhash` estiver instalado, ele é usado no lugar. Todos os modos escrevem em `dedup_ultra.log`. `send2trash`, `tqdm`, `colorama` e `xxhash` são opcionais.
+O modo `files` usa `ThreadPoolExecutor`, filtros de tamanho (`--min-size`, `--max-size`) e padrões `--exclude`. O algoritmo de hash é `sha256` por padrão (`sha512`, `sha1`, `md5` e `xxh64` via `--algorithm`). O algoritmo pedido **nunca é substituído em silêncio**: `xxh64` só é usado se pedido explicitamente e exige o pacote `xxhash`. `md5`/`sha1`/`xxh64` são fracos ou não criptográficos para decidir exclusão — prefira `sha256`; em qualquer caso, antes de apagar ou mover, a duplicata é confirmada por um segundo hash (sha512) e por comparação byte a byte. Todos os modos escrevem em `dedup_ultra.log`. `send2trash`, `tqdm`, `colorama` e `xxhash` são opcionais.
 
 ### `musicscanner.py` — Music Scanner
 
@@ -33,14 +33,10 @@ Recomendado: Python 3.10+.
 python -m venv .venv
 source .venv/bin/activate          # Linux/macOS
 # .venv\Scripts\activate           # Windows
-pip install ytmusicapi tinytag tqdm colorama send2trash
+pip install -r requirements.txt
 ```
 
-Para hashing opcional mais rápido:
-
-```bash
-pip install xxhash
-```
+Para hashing opcional mais rápido (`--algorithm xxh64`), descomente a linha do `xxhash` no `requirements.txt`.
 
 ## Exemplos de uso
 
@@ -67,7 +63,7 @@ python dedup.py --workers 8 files ./pasta --exclude "*.tmp" "*.log"
 
 ### Texto, CSV e JSON
 
-Sem `-o`, o resultado sobrescreve o arquivo de entrada. Antes disso, é criada uma cópia `.bak_AAAAMMDD_HHMMSS` ao lado do original; `--no-backup` desativa a cópia.
+Sem `-o`, o resultado sobrescreve o arquivo de entrada com escrita atômica (temporário + substituição): a entrada é lida inteira antes e nunca é truncada. Antes disso, é criada uma cópia `.bak_AAAAMMDD_HHMMSS_microssegundos` ao lado do original (sem colisão entre backups); `--no-backup` desativa a cópia. Com `--dry-run`, nenhum modo (`files`, `lines`, `csv`, `json`) altera arquivo algum, nem gera backup ou relatório.
 
 ```bash
 python dedup.py lines lista.txt -o lista_limpa.txt --ignore-case
@@ -87,16 +83,18 @@ Sem a pasta como argumento, o script pergunta o caminho. No fim, espera um ENTER
 
 ## Arquivos gerados
 
-- `dedup_ultra.log` e relatórios `dedup_report_*.json` (o relatório é gravado sempre que há duplicatas, inclusive com `--dry-run`).
+- `dedup_ultra.log` e relatórios `dedup_report_*.json` (o relatório **não** é gravado com `--dry-run` e usa caminhos relativos por padrão; use `--full-paths` para caminhos completos).
 - `.musicscanner_cache.json` e `musicscanner.log`, criados na pasta em que o comando é executado.
 - `playlist_links_*.txt`, `playlist_*.m3u8`, `musicscanner_*.json` e `relatorio_*.html`, na pasta definida em `--output`.
 - `nao_encontradas_*.txt` quando há faixas sem correspondência.
 
 ## Comportamentos a conhecer
 
-- `--trash` só envia à lixeira se o `send2trash` estiver instalado. Sem ele, o arquivo é apagado definitivamente. Use `--dry-run` antes.
-- `--trash` só tem efeito junto com `--delete`.
-- Com `--move-to`, duplicatas com o mesmo nome de arquivo caem no mesmo destino e podem se sobrescrever.
+- `--trash` exige o `send2trash` instalado: sem ele, o comando **aborta sem apagar nada** (nunca apaga definitivamente disfarçado de lixeira).
+- `--trash` só tem efeito junto com `--delete` (sem ele, é erro de uso); `--delete` e `--move-to` são mutuamente exclusivos.
+- Com `--move-to`, as subpastas são preservadas e homônimos ganham nome único (`nome (1).ext`): nada é sobrescrito em silêncio.
+- No modo `json --key`, itens sem a chave são sempre mantidos (não colapsam num item só).
+- `-v/--verbose` e `--workers` funcionam de verdade (log detalhado e threads de hash).
 - No `musicscanner.py`, `--workers` é aceito mas não altera nada: o limite fixo é 3 buscas paralelas.
 - `--no-resume` não ignora o cache de buscas. Para refazer tudo, use `--clear-cache`.
 
@@ -105,3 +103,7 @@ Sem a pasta como argumento, o script pergunta o caminho. No fim, espera um ENTER
 Faça backup antes de operações destrutivas. As buscas no YouTube Music dependem da disponibilidade do serviço, e os arquivos gerados podem conter caminhos locais.
 
 Consulte `license` para a licença do projeto.
+
+## CI
+
+Há um workflow de CI preparado (sintaxe + testes unitários em `tests/`), mas ele ainda não está no repositório: o GitHub App usado para abrir os PRs não tem permissão `workflows` (push de `.github/workflows/ci.yml` retorna 403). Para ativar, adicione manualmente `.github/workflows/ci.yml` com checkout, Python 3.12, `python -m py_compile dedup.py musicscanner.py` e `python -m unittest discover -s tests -v`. O Dependabot (`.github/dependabot.yml`) já está configurado para `pip` e `github-actions`.
