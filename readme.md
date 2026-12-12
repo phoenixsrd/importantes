@@ -19,11 +19,11 @@ O modo `files` usa `ThreadPoolExecutor`, filtros de tamanho (`--min-size`, `--ma
 
 Varre uma pasta em busca de áudio (`mp3`, `wav`, `flac`, `m4a`, `aac`, `ogg`, `wma`, `opus`, `ape`, `alac`, `aiff`, `mp4` e `webm`), lê metadados com TinyTag e procura cada faixa na API não autenticada do YouTube Music via `ytmusicapi`. O termo de busca é `artista - título`; sem tags, usa o nome do arquivo limpo. A busca tenta primeiro `songs` e depois `videos`, usa o primeiro resultado, tem cache persistente, três tentativas com backoff e três buscas paralelas.
 
-Ao final, gera links TXT, playlist M3U8 (faixas não encontradas entram com o caminho local), JSON completo, relatório HTML com miniaturas e uma lista das faixas não encontradas. `ytmusicapi`, `tinytag`, `tqdm` e `colorama` são obrigatórios para este script.
+Ao final, gera links TXT, playlist M3U8, JSON completo, relatório HTML com miniaturas e uma lista das faixas não encontradas. Por padrão as exportações **não** contêm caminhos locais completos (só nomes de arquivo); use `--full-paths` para incluí-los. O relatório HTML escapa todos os metadados e só aceita links/miniaturas `http`/`https`. `ytmusicapi`, `tinytag`, `tqdm` e `colorama` são obrigatórios para este script.
 
 ### `comandos.txt`
 
-Guia de referência com exemplos de `yt-dlp`, playlists, templates de nomes, histórico, aria2c, SponsorBlock, legendas e configurações úteis.
+Guia de referência com exemplos de `yt-dlp`, playlists, templates de nomes, histórico, aria2c, SponsorBlock, legendas e configurações úteis. **Atenção:** `cookies.txt` é credencial de sessão — nunca commite nem compartilhe (o guia traz o alerta no topo).
 
 ## Instalação
 
@@ -97,8 +97,8 @@ Sem a pasta como argumento, o script pergunta o caminho. No fim, espera um ENTER
 - `--trash` só envia à lixeira se o `send2trash` estiver instalado. Sem ele, o arquivo é apagado definitivamente. Use `--dry-run` antes.
 - `--trash` só tem efeito junto com `--delete`.
 - Com `--move-to`, duplicatas com o mesmo nome de arquivo caem no mesmo destino e podem se sobrescrever.
-- No `musicscanner.py`, `--workers` é aceito mas não altera nada: o limite fixo é 3 buscas paralelas.
-- `--no-resume` não ignora o cache de buscas. Para refazer tudo, use `--clear-cache`.
+- No `musicscanner.py`, `--workers` funciona (limitado a 1–5 buscas paralelas).
+- `--no-resume` ignora o cache de buscas e refaz as consultas; `--clear-cache` apaga o cache. O cache é gravado com lock e escrita atômica e valida os campos lidos.
 
 ## Cuidados
 

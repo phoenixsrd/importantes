@@ -22,6 +22,10 @@ import random
 import logging
 import hashlib
 import re
+import html as html_lib
+import tempfile
+import threading
+from urllib.parse import urlparse, quote
 from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -36,23 +40,51 @@ try:
     from tqdm import tqdm
     from colorama import init, Fore, Style
     init(autoreset=True)
-except ImportError as e:
-    print(f"\n❌  Biblioteca em falta: {e}")
-    print("Execute:\n  pip install ytmusicapi tinytag tqdm colorama\n")
-    exit(1)
+    _DEPS_ERROR = None
+except ImportError as e:  # import seguro p/ testes; main() reporta e sai
+    TinyTag = YTMusic = None
+    _DEPS_ERROR = e
+
+    def tqdm(iterable, **_kw):
+        return iterable
+
+    class _Dummy:
+        def __getattr__(self, _):
+            return ""
+    Fore = Style = _Dummy()
 
 # ─────────────────────────────────────────────
 # Logging
 # ─────────────────────────────────────────────
 LOG_FILE = Path("musicscanner.log")
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.FileHandler(LOG_FILE, encoding="utf-8"),
-    ]
-)
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("musicscanner")
+
+
+def _setup_file_logging():
+    if not any(isinstance(h, logging.FileHandler) for h in logger.handlers):
+        handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(message)s"))
+        logger.addHandler(handler)
+
+
+def safe_url(url) -> str:
+    """Só http/https com host; qualquer outro esquema (javascript:, data:,
+    file:...) vira string vazia. Usado em links e miniaturas do relatório."""
+    if not isinstance(url, str):
+        return ""
+    url = url.strip()
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    if any(c in url for c in '<>"\' \t\r\n'):
+        return ""
+    return url
 
 
 # ─────────────────────────────────────────────
@@ -104,34 +136,79 @@ class C:
 # CACHE DE RESULTADOS (evita re-buscar)
 # ─────────────────────────────────────────────
 class Cache:
+    """Cache JSON com lock entre threads, escrita atômica (temporário +
+    os.replace) e validação de campos: só campos conhecidos, texto ou None,
+    e link/thumb apenas http/https."""
+
+    FIELDS = ("link", "titulo_yt", "artista_yt", "album_yt", "thumb_yt")
+
     def __init__(self, path: Path):
         self.path = path
         self.data: Dict[str, Dict] = {}
+        self._lock = threading.Lock()
         self._load()
 
     def _key(self, term: str) -> str:
-        return hashlib.md5(term.lower().encode()).hexdigest()
+        return hashlib.sha256(term.lower().encode("utf-8")).hexdigest()
+
+    @classmethod
+    def _validate(cls, result) -> Optional[Dict]:
+        if not isinstance(result, dict):
+            return None
+        clean = {}
+        for field in cls.FIELDS:
+            value = result.get(field)
+            if value is not None and not isinstance(value, str):
+                return None
+            if field in ("link", "thumb_yt") and value:
+                value = safe_url(value) or None
+            clean[field] = value
+        return clean
 
     def _load(self):
         if self.path.exists():
             try:
                 with open(self.path, encoding="utf-8") as f:
-                    self.data = json.load(f)
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        clean = self._validate(v)
+                        if isinstance(k, str) and clean is not None:
+                            self.data[k] = clean
                 logger.info(f"Cache carregado: {len(self.data)} entradas")
             except Exception:
                 self.data = {}
 
     def get(self, term: str) -> Optional[Dict]:
-        return self.data.get(self._key(term))
+        with self._lock:
+            value = self.data.get(self._key(term))
+            return dict(value) if value else None
 
     def set(self, term: str, result: Dict):
-        self.data[self._key(term)] = result
-        self._save()
+        clean = self._validate(result)
+        if clean is None:
+            logger.warning("Resultado inválido não gravado no cache")
+            return
+        with self._lock:
+            self.data[self._key(term)] = clean
+            self._save_locked()
 
-    def _save(self):
+    def _save_locked(self):
         try:
-            with open(self.path, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(self.path.parent), prefix=self.path.name + ".",
+                suffix=".tmp")
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(self.data, f, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         except Exception as e:
             logger.warning(f"Erro ao salvar cache: {e}")
 
@@ -143,13 +220,15 @@ class MusicScannerUltimate:
     def __init__(self, pasta_musicas: str,
                  output_dir: str = ".",
                  resume: bool = True,
-                 min_score: int = 0):
+                 workers: int = MAX_WORKERS,
+                 full_paths: bool = False):
 
         self.pasta      = Path(pasta_musicas)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.resume     = resume
-        self.min_score  = min_score
+        self.workers    = max(1, min(int(workers), 5))
+        self.full_paths = full_paths
         self.musicas:   List[Dict] = []
         self.cache      = Cache(CACHE_FILE)
 
@@ -239,8 +318,8 @@ class MusicScannerUltimate:
         """Busca uma música com retry e backoff exponencial."""
         termo = musica["termo"]
 
-        # Tenta cache primeiro
-        cached = self.cache.get(termo)
+        # Tenta cache primeiro (exceto com --no-resume)
+        cached = self.cache.get(termo) if self.resume else None
         if cached:
             musica.update(cached)
             return bool(musica.get("link"))
@@ -257,7 +336,8 @@ class MusicScannerUltimate:
                             continue
 
                         result = {
-                            "link":       f"https://music.youtube.com/watch?v={video_id}",
+                            "link":       "https://music.youtube.com/watch?v="
+                                          + quote(str(video_id), safe=""),
                             "titulo_yt":  item.get("title"),
                             "artista_yt": (item.get("artists") or [{}])[0].get("name"),
                             "album_yt":   (item.get("album") or {}).get("name"),
@@ -295,7 +375,7 @@ class MusicScannerUltimate:
 
         encontradas = 0
 
-        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+        with ThreadPoolExecutor(max_workers=self.workers) as ex:
             futuros = {ex.submit(self._buscar_uma, m): m for m in pendentes}
             bar = tqdm(as_completed(futuros), total=len(pendentes),
                        unit="busca", colour="green",
@@ -322,7 +402,8 @@ class MusicScannerUltimate:
         # 1. TXT de links (compatível com yt-dlp -a)
         txt_path = self.output_dir / f"playlist_links_{ts}.txt"
         with open(txt_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(m["link"] for m in validas))
+            f.write("\n".join(safe_url(m["link"]) for m in validas
+                              if safe_url(m["link"])))
         C.ok(f"Links TXT: {txt_path}")
 
         # 2. M3U Playlist (compatível com VLC, Winamp, etc.)
@@ -334,16 +415,21 @@ class MusicScannerUltimate:
                 artista = m.get("artista_yt") or m.get("artista") or "?"
                 titulo  = m.get("titulo_yt")  or m.get("titulo")  or m["arquivo"]
                 f.write(f"#EXTINF:{dur},{artista} - {titulo}\n")
-                if m.get("link"):
-                    f.write(m["link"] + "\n")
-                else:
+                if m.get("link") and safe_url(m["link"]):
+                    f.write(safe_url(m["link"]) + "\n")
+                elif self.full_paths:
                     f.write(m["caminho"] + "\n")
+                else:
+                    # Sem vazar caminho local completo por padrão.
+                    f.write(m["arquivo"] + "\n")
         C.ok(f"Playlist M3U8: {m3u_path}")
 
         # 3. JSON completo
         json_path = self.output_dir / f"musicscanner_{ts}.json"
+        export = self.musicas if self.full_paths else [
+            {**m, "caminho": m.get("arquivo", "")} for m in self.musicas]
         with open(json_path, "w", encoding="utf-8") as f:
-            json.dump(self.musicas, f, indent=2, ensure_ascii=False, default=str)
+            json.dump(export, f, indent=2, ensure_ascii=False, default=str)
         C.ok(f"JSON completo: {json_path}")
 
         # 4. HTML Visual (dark mode, thumbnails, filtros)
@@ -369,20 +455,33 @@ class MusicScannerUltimate:
         """Gera relatório HTML rico com dark mode, thumbnails e filtros."""
 
         def card(m: Dict, found: bool) -> str:
-            thumb = m.get("thumb_yt") or ""
-            artista = m.get("artista_yt") or m.get("artista") or "—"
-            titulo  = m.get("titulo_yt")  or m.get("titulo")  or m["arquivo"]
-            album   = m.get("album_yt")   or m.get("album")   or ""
-            link    = m.get("link", "#")
-            dur     = m.get("duracao")
-            dur_str = (f"{int(dur)//60}:{int(dur)%60:02d}") if dur else "—"
+            # Todo metadado é escapado (texto e atributo) e todo link/thumb
+            # passa por safe_url: metadado malicioso vira texto, não HTML/JS.
+            thumb = safe_url(m.get("thumb_yt"))
+            artista = html_lib.escape(str(m.get("artista_yt") or m.get("artista") or "—"))
+            titulo = html_lib.escape(str(m.get("titulo_yt") or m.get("titulo") or m["arquivo"]))
+            album = html_lib.escape(str(m.get("album_yt") or m.get("album") or ""))
+            link = safe_url(m.get("link"))
+            arquivo = str(m["arquivo"])
+            arquivo_attr = html_lib.escape(arquivo, quote=True)
+            arquivo_txt = html_lib.escape(arquivo[:50] + ("…" if len(arquivo) > 50 else ""))
+            try:
+                dur = float(m.get("duracao"))
+                dur_str = f"{int(dur)//60}:{int(dur)%60:02d}"
+            except (TypeError, ValueError):
+                dur_str = "—"
             badge_class = "badge-ok" if found else "badge-fail"
-            badge_text  = "✅ Encontrado" if found else "❌ Não encontrado"
+            badge_text = "✅ Encontrado" if found else "❌ Não encontrado"
 
             thumb_html = (
-                f'<img src="{thumb}" alt="thumb" class="thumb">'
+                f'<img src="{html_lib.escape(thumb, quote=True)}" alt="thumb" class="thumb">'
                 if thumb else '<div class="thumb-placeholder">🎵</div>'
             )
+            album_html = f"<div class='album'>💿 {album}</div>" if album else ""
+            btn_html = (
+                f'<a href="{html_lib.escape(link, quote=True)}" target="_blank" '
+                f'rel="noopener noreferrer" class="btn">▶ Ouvir</a>'
+                if found and link else "")
 
             return f"""
             <div class="card" data-status="{'found' if found else 'missing'}">
@@ -390,14 +489,14 @@ class MusicScannerUltimate:
                 <div class="info">
                     <div class="titulo">{titulo}</div>
                     <div class="artista">{artista}</div>
-                    {"<div class='album'>💿 " + album + "</div>" if album else ""}
+                    {album_html}
                     <div class="meta">
                         <span class="badge {badge_class}">{badge_text}</span>
                         <span class="dur">⏱ {dur_str}</span>
-                        <span class="arquivo" title="{m['arquivo']}">{m['arquivo'][:50]}{'…' if len(m['arquivo'])>50 else ''}</span>
+                        <span class="arquivo" title="{arquivo_attr}">{arquivo_txt}</span>
                     </div>
                 </div>
-                {"<a href='" + link + "' target='_blank' class='btn'>▶ Ouvir</a>" if found else ""}
+                {btn_html}
             </div>"""
 
         cards_found  = "\n".join(card(m, True)  for m in validas)
@@ -408,7 +507,7 @@ class MusicScannerUltimate:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>🎵 Music Scanner — {ts}</title>
+<title>🎵 Music Scanner — {html_lib.escape(str(ts))}</title>
 <style>
   :root {{
     --bg: #0f0f0f; --surface: #1e1e1e; --surface2: #2a2a2a;
@@ -533,8 +632,18 @@ def main():
                         help="Ignorar cache e re-buscar tudo")
     parser.add_argument("--clear-cache", action="store_true",
                         help="Apagar cache antes de iniciar")
+    parser.add_argument("--full-paths", action="store_true",
+                        help="Exportar caminhos locais completos "
+                             "(padrão: só nomes de arquivo)")
 
     args = parser.parse_args()
+    _setup_file_logging()
+    if _DEPS_ERROR is not None:
+        print(f"\n❌  Biblioteca em falta: {_DEPS_ERROR}")
+        print("Execute:\n  pip install -r requirements.txt\n")
+        raise SystemExit(1)
+    if args.workers < 1:
+        parser.error("--workers deve ser >= 1")
 
     print(f"\n{Fore.MAGENTA + Style.BRIGHT}{'═'*64}")
     print(f"  🎵  MUSIC SCANNER ULTIMATE 2.0")
@@ -552,6 +661,8 @@ def main():
         pasta_musicas = pasta,
         output_dir    = args.output,
         resume        = not args.no_resume,
+        workers       = args.workers,
+        full_paths    = args.full_paths,
     )
 
     if app.escanear_local():

@@ -3,6 +3,15 @@
 ║                   Versão 3.0 Atualizada                      ║
 ╚══════════════════════════════════════════════════════════════╝
 
+⚠️  SEGURANÇA — cookies.txt É CREDENCIAL: o arquivo exportado contém os
+cookies da sua sessão logada. Quem tiver esse arquivo pode agir como você
+na conta. Nunca commite no Git, nunca compartilhe, guarde fora de pastas
+sincronizadas/compartilhadas e apague quando não precisar mais. O
+.gitignore deste repositório já ignora cookies.txt.
+(Arquivo em UTF-8; abra com editor configurado para UTF-8 para não
+quebrar acentos e símbolos.)
+
+
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 1. MANUTENÇÃO
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -212,6 +221,7 @@ Exemplo ~/.config/yt-dlp/config:
 -------------------------------
 
 ── Como obter cookies.txt ──
+⚠️ Lembrete: cookies.txt equivale à sua senha de sessão — trate como credencial, nunca commite nem compartilhe.
 
 MÉTODO 1 — Extensão (Recomendado):
   1. Instale "Get cookies.txt LOCALLY" no navegador
@@ -285,7 +295,7 @@ yt-dlp --simulate --cookies cookies.txt "URL"
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 downloads/
-├── cookies.txt          ← cookies exportados do navegador
+├── cookies.txt          ← CREDENCIAL de sessão: nunca commitar/compartilhar
 ├── lista.txt            ← URLs para download (1 por linha)
 ├── historico.txt        ← criado automaticamente pelo --download-archive
 ├── config               ← configurações globais (opcional)
